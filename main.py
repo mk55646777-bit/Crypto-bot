@@ -1,4 +1,3 @@
-
 import asyncio, requests
 from telegram import Update
 from telegram.ext import ApplicationBuilder, CommandHandler, ContextTypes
@@ -74,6 +73,7 @@ def analyse_coin(symbol, interval):
     score = max(0, min(100, int(score)))
     signal = "STRONG BUY" if score >= 80 else "BUY" if score >= 65 else "STRONG SELL" if score <= 20 else "SELL" if score <= 35 else "NEUTRAL / WAIT"
     confidence = "HIGH" if score >= 75 or score <= 25 else "MEDIUM" if score >= 60 or score <= 40 else "LOW"
+    # Entry / SL / TP - V4 style
     if "BUY" in signal:
         entry = price
         sl = price * 0.98
@@ -89,7 +89,7 @@ def analyse_coin(symbol, interval):
         sl = price * 0.98
         tp1 = price * 1.02
         tp2 = price * 1.04
-    return price, score, signal, trend, round(rsi, 1), round(vol_ratio, 2), round(funding, 4), oi, smart, confidence, entry, sl, tp1, tp2
+    return price, score, signal, trend, rsi, vol_ratio, funding, oi, smart, confidence, entry, sl, tp1, tp2
 
 def backtest_coin(symbol, interval):
     try:
@@ -141,3 +141,104 @@ def backtest_coin(symbol, interval):
                     if highs[k] >= tp:
                         result = "WIN"
                         break
+                else:
+                    if highs[k] >= sl:
+                        result = "LOSS"
+                        break
+                    if lows[k] <= tp:
+                        result = "WIN"
+                        break
+            if result == "WIN":
+                wins += 1
+            elif result == "LOSS":
+                losses += 1
+        decided = wins + losses
+        win_rate = (wins / decided * 100) if decided > 0 else 0
+        return decided, wins, losses, round(win_rate, 1)
+    except:
+        return None
+
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text("Perfect Bot V4+ Live hai ✅\n\n/analyse BTC - 1H Detail\n/analyse BTC 15m - 15m Detail\n/analyse GOLD 1h - Gold Detail\n/analyse GOLD 4h - Gold 4H\n/backtest GOLD 1h - Backtest Win Rate\n/top - Top Coins\n/alert_on - Auto Alert ON\n\nTimeframe: 15m, 1h, 4h, 1d")
+
+async def analyse(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not context.args:
+        await update.message.reply_text("Coin likho: /analyse BTC 1h\nExample: /analyse GOLD 4h")
+        return
+    coin = context.args[0].upper()
+    interval = context.args[1].lower() if len(context.args) > 1 else "1h"
+    if interval not in ["15m", "1h", "4h", "1d"]:
+        interval = "1h"
+    if coin == "GOLD":
+        coin = "PAXG"
+    display = "GOLD" if coin == "PAXG" else coin
+    res = analyse_coin(coin, interval)
+    if not res:
+        await update.message.reply_text(f"{display} / Pair nahi mila")
+        return
+    price, score, signal, trend, rsi, vol, funding, oi, smart, confidence, entry, sl, tp1, tp2 = res
+    msg = f"📊 {display}USDT - {interval}\n\n🎯 Signal: {signal}\n🧠 Score: {score}/100\n🔥 Confidence: {confidence}\n📈 Trend: {trend}\n💰 Price: ${price:,.2f}\n\n🎯 Entry: ${entry:,.2f}\n🛑 Stop Loss: ${sl:,.2f}\n✅ Take Profit 1: ${tp1:,.2f}\n✅ Take Profit 2: ${tp2:,.2f}\n\n📊 RSI: {rsi}\n📦 Volume: {vol}x Avg\n🧠 Smart Money: {smart}\n💸 Funding Rate: {funding}%\n📊 Open Interest: {oi:,.0f}\n\nSupport: ${price*0.98:,.2f}\nResistance: ${price*1.02:,.2f}"
+    await update.message.reply_text(msg)
+
+async def backtest(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not context.args:
+        await update.message.reply_text("Coin likho: /backtest GOLD 1h")
+        return
+    coin = context.args[0].upper()
+    interval = context.args[1].lower() if len(context.args) > 1 else "1h"
+    if interval not in ["15m", "1h", "4h", "1d"]:
+        interval = "1h"
+    if coin == "GOLD":
+        coin = "PAXG"
+    display = "GOLD" if coin == "PAXG" else coin
+    await update.message.reply_text(f"🔍 {display} {interval} ka backtest ho raha hai, 10 sec wait...")
+    res = backtest_coin(coin, interval)
+    if not res:
+        await update.message.reply_text("Backtest data nahi mila")
+        return
+    total, wins, losses, win_rate = res
+    verdict = "✅ Strategy ACHI hai, use kar sakte ho" if win_rate >= 60 else "⚠️ Strategy MEDIUM hai, chota risk lo" if win_rate >= 45 else "❌ Strategy WEAK hai, is coin/timeframe par mat lo"
+    msg = f"📊 BACKTEST - {display} {interval}\n\nTotal Signals: {total}\n✅ TP Hit (Win): {wins}\n❌ SL Hit (Loss): {losses}\n🏆 Win Rate: {win_rate}%\n\n{verdict}"
+    await update.message.reply_text(msg)
+
+async def top(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text("🔍 Top coins scan ho rahe hain, 10 sec wait...")
+    coins = ["BTC","ZEC","PAXG","ETH","SOL","DOGE","XRP","BNB","LINK","AVAX"]
+    results = []
+    for c in coins:
+        res = analyse_coin(c, "1h")
+        if res:
+            name = "GOLD" if c == "PAXG" else c
+            results.append((name, res[1], res[2]))
+    results.sort(key=lambda x: x[1], reverse=True)
+    msg = "🏆 TOP COINS - Intelligence Score\n\n"
+    for c, s, sig in results:
+        msg += f"{c}: {s}/100 - {sig}\n"
+    await update.message.reply_text(msg)
+
+async def auto_alert(context: ContextTypes.DEFAULT_TYPE):
+    for coin in ALERT_COINS:
+        res = analyse_coin(coin, "1h")
+        if not res:
+            continue
+        price, score, signal, trend, rsi, vol, funding, oi, smart, confidence, entry, sl, tp1, tp2 = res
+        name = "GOLD" if coin == "PAXG" else coin
+        if score >= 80:
+            await context.bot.send_message(chat_id=context.job.chat_id, text=f"🚨 ALERT: {name} Score {score}/100 - STRONG BUY\nPrice: ${price:,.2f} | Entry: ${entry:,.2f} | SL: ${sl:,.2f} | TP1: ${tp1:,.2f}\n{smart} | Funding: {funding}%")
+        elif score <= 20:
+            await context.bot.send_message(chat_id=context.job.chat_id, text=f"🚨 ALERT: {name} Score {score}/100 - STRONG SELL\nPrice: ${price:,.2f} | Entry: ${entry:,.2f} | SL: ${sl:,.2f} | TP1: ${tp1:,.2f}\n{smart} | Funding: {funding}%")
+
+async def start_alert(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chat_id = update.effective_chat.id
+    context.job_queue.run_repeating(auto_alert, interval=3600, first=10, chat_id=chat_id, name=str(chat_id))
+    await update.message.reply_text("✅ Auto Alert ON ho gaya! BTC, ZEC, GOLD, ETH, SOL har 1 ghante me check hoga.")
+
+if __name__ == "__main__":
+    print("Perfect Bot V4+ starting...")
+    app = ApplicationBuilder().token(TOKEN).build()
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("analyse", analyse))
+    app.add_handler(CommandHandler("backtest", backtest))
+    app.add_handler(CommandHandler("top", top))
+    app.add_handler(CommandHandler("alert_on", start_alert))
+    app.run_polling()
