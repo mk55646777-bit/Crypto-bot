@@ -60,6 +60,17 @@ def analyse_coin(symbol, interval):
     funding = get_funding(symbol)
     oi = get_oi(symbol)
     smart = "WHALE BUYING 🐋" if vol_ratio > 1.5 and ema_fast > ema_slow else "WHALE SELLING 🐋" if vol_ratio > 1.5 and ema_fast < ema_slow else "SMART MONEY ACTIVE 👀" if vol_ratio > 1.2 else "NO SMART MONEY 😴"
+    # Support / Resistance - Last 50 candles
+    support = min(lows[-50:])
+    resistance = max(highs[-50:])
+    # Liquidity Grab - Support ke neeche jaake wapas upar / Resistance ke upar jaake wapas neeche
+    support_prev = min(lows[-50:-1]) if len(lows) > 50 else support
+    resistance_prev = max(highs[-50:-1]) if len(highs) > 50 else resistance
+    liquidity = "NONE"
+    if lows[-2] < support_prev and closes[-1] > support_prev:
+        liquidity = "LIQ GRAB BUY 💧"
+    elif highs[-2] > resistance_prev and closes[-1] < resistance_prev:
+        liquidity = "LIQ GRAB SELL 💧"
     score = 50
     if ema_fast > ema_slow: score += 15
     elif ema_fast < ema_slow: score -= 15
@@ -70,26 +81,35 @@ def analyse_coin(symbol, interval):
     elif vol_ratio < 0.5: score -= 10
     if funding < 0: score += 5
     elif funding > 0.05: score -= 5
+    # Support / Resistance Bonus
+    if abs(price - support) / price < 0.005 and ema_fast > ema_slow:
+        score += 10
+    if abs(price - resistance) / price < 0.005 and ema_fast < ema_slow:
+        score += 10
+    # Liquidity Bonus
+    if liquidity == "LIQ GRAB BUY 💧" and ema_fast > ema_slow:
+        score += 10
+    if liquidity == "LIQ GRAB SELL 💧" and ema_fast < ema_slow:
+        score += 10
     score = max(0, min(100, int(score)))
-    signal = "STRONG BUY" if score >= 80 else "BUY" if score >= 65 else "STRONG SELL" if score <= 20 else "SELL" if score <= 35 else "NEUTRAL / WAIT"
+    signal = "STRONG BUY" if score >= 85 else "BUY" if score >= 75 else "STRONG SELL" if score <= 15 else "SELL" if score <= 25 else "NEUTRAL / WAIT"
     confidence = "HIGH" if score >= 75 or score <= 25 else "MEDIUM" if score >= 60 or score <= 40 else "LOW"
-    # Entry / SL / TP - V4 style
     if "BUY" in signal:
         entry = price
         sl = price * 0.98
-        tp1 = price * 1.02
-        tp2 = price * 1.04
+        tp1 = price * 1.04
+        tp2 = price * 1.06
     elif "SELL" in signal:
         entry = price
         sl = price * 1.02
-        tp1 = price * 0.98
-        tp2 = price * 0.96
+        tp1 = price * 0.96
+        tp2 = price * 0.94
     else:
         entry = price
         sl = price * 0.98
-        tp1 = price * 1.02
-        tp2 = price * 1.04
-    return price, score, signal, trend, rsi, vol_ratio, funding, oi, smart, confidence, entry, sl, tp1, tp2
+        tp1 = price * 1.04
+        tp2 = price * 1.06
+    return price, score, signal, trend, rsi, vol_ratio, funding, oi, smart, confidence, entry, sl, tp1, tp2, support, resistance, liquidity
 
 def backtest_coin(symbol, interval):
     try:
@@ -113,21 +133,31 @@ def backtest_coin(symbol, interval):
                 else: l += -d
             rs = g / (l + 0.0001)
             rsi = 100 - (100 / (1 + rs))
+            support = min(lows[i-50:i])
+            resistance = max(highs[i-50:i])
+            price = closes[i]
+            # Liquidity Grab in backtest
+            liq_buy = lows[i-1] < min(lows[i-50:i-1]) and price > min(lows[i-50:i-1])
+            liq_sell = highs[i-1] > max(highs[i-50:i-1]) and price < max(highs[i-50:i-1])
             score = 50
             if ema_f > ema_s: score += 15
             elif ema_f < ema_s: score -= 15
             if 45 < rsi < 65: score += 10
             elif rsi > 70: score -= 10
             elif rsi < 30: score += 5
-            if score >= 65:
+            if abs(price - support) / price < 0.005 and ema_f > ema_s: score += 10
+            if abs(price - resistance) / price < 0.005 and ema_f < ema_s: score += 10
+            if liq_buy and ema_f > ema_s: score += 10
+            if liq_sell and ema_f < ema_s: score += 10
+            if score >= 75:
                 entry = closes[i]
                 sl = entry * 0.98
-                tp = entry * 1.02
+                tp = entry * 1.04
                 is_buy = True
-            elif score <= 35:
+            elif score <= 25:
                 entry = closes[i]
                 sl = entry * 1.02
-                tp = entry * 0.98
+                tp = entry * 0.96
                 is_buy = False
             else:
                 continue
@@ -176,8 +206,8 @@ async def analyse(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not res:
         await update.message.reply_text(f"{display} / Pair nahi mila")
         return
-    price, score, signal, trend, rsi, vol, funding, oi, smart, confidence, entry, sl, tp1, tp2 = res
-    msg = f"📊 {display}USDT - {interval}\n\n🎯 Signal: {signal}\n🧠 Score: {score}/100\n🔥 Confidence: {confidence}\n📈 Trend: {trend}\n💰 Price: ${price:,.2f}\n\n🎯 Entry: ${entry:,.2f}\n🛑 Stop Loss: ${sl:,.2f}\n✅ Take Profit 1: ${tp1:,.2f}\n✅ Take Profit 2: ${tp2:,.2f}\n\n📊 RSI: {rsi}\n📦 Volume: {vol}x Avg\n🧠 Smart Money: {smart}\n💸 Funding Rate: {funding}%\n📊 Open Interest: {oi:,.0f}\n\nSupport: ${price*0.98:,.2f}\nResistance: ${price*1.02:,.2f}"
+    price, score, signal, trend, rsi, vol, funding, oi, smart, confidence, entry, sl, tp1, tp2, support, resistance, liquidity = res
+    msg = f"📊 {display}USDT - {interval}\n\n🎯 Signal: {signal}\n🧠 Score: {score}/100\n🔥 Confidence: {confidence}\n📈 Trend: {trend}\n💰 Price: ${price:,.2f}\n\n🎯 Entry: ${entry:,.2f}\n🛑 Stop Loss: ${sl:,.2f}\n✅ Take Profit 1: ${tp1:,.2f}\n✅ Take Profit 2: ${tp2:,.2f}\n\n📊 RSI: {rsi:.1f}\n📦 Volume: {vol:.2f}x Avg\n🧠 Smart Money: {smart}\n💸 Funding Rate: {funding}%\n📊 Open Interest: {oi:,.0f}\n\n🧱 Support: ${support:,.2f}\n🧱 Resistance: ${resistance:,.2f}\n💧 Liquidity: {liquidity}"
     await update.message.reply_text(msg)
 
 async def backtest(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -221,12 +251,12 @@ async def auto_alert(context: ContextTypes.DEFAULT_TYPE):
         res = analyse_coin(coin, "1h")
         if not res:
             continue
-        price, score, signal, trend, rsi, vol, funding, oi, smart, confidence, entry, sl, tp1, tp2 = res
+        price, score, signal, trend, rsi, vol, funding, oi, smart, confidence, entry, sl, tp1, tp2, support, resistance, liquidity = res
         name = "GOLD" if coin == "PAXG" else coin
         if score >= 80:
-            await context.bot.send_message(chat_id=context.job.chat_id, text=f"🚨 ALERT: {name} Score {score}/100 - STRONG BUY\nPrice: ${price:,.2f} | Entry: ${entry:,.2f} | SL: ${sl:,.2f} | TP1: ${tp1:,.2f}\n{smart} | Funding: {funding}%")
+            await context.bot.send_message(chat_id=context.job.chat_id, text=f"🚨 ALERT: {name} Score {score}/100 - STRONG BUY\nPrice: ${price:,.2f} | Entry: ${entry:,.2f} | SL: ${sl:,.2f} | TP1: ${tp1:,.2f}\nSupport: ${support:,.2f} | Liq: {liquidity}\n{smart} | Funding: {funding}%")
         elif score <= 20:
-            await context.bot.send_message(chat_id=context.job.chat_id, text=f"🚨 ALERT: {name} Score {score}/100 - STRONG SELL\nPrice: ${price:,.2f} | Entry: ${entry:,.2f} | SL: ${sl:,.2f} | TP1: ${tp1:,.2f}\n{smart} | Funding: {funding}%")
+            await context.bot.send_message(chat_id=context.job.chat_id, text=f"🚨 ALERT: {name} Score {score}/100 - STRONG SELL\nPrice: ${price:,.2f} | Entry: ${entry:,.2f} | SL: ${sl:,.2f} | TP1: ${tp1:,.2f}\nResistance: ${resistance:,.2f} | Liq: {liquidity}\n{smart} | Funding: {funding}%")
 
 async def start_alert(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id = update.effective_chat.id
