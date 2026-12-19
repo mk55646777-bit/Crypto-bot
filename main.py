@@ -138,4 +138,6 @@ def backtest_coin(symbol, interval):
                     if lows[k] <= sl:
                         result = "LOSS"
                         break
-                    if
+                    if highs[k] >= tp:
+                        result = "WIN"
+                        break
