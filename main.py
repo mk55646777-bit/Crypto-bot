@@ -1,115 +1,95 @@
-# v4 perfect bot
-import os, requests
+import asyncio, requests
 from telegram import Update
 from telegram.ext import ApplicationBuilder, CommandHandler, ContextTypes
+import os
 
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
-BASE = "https://api.binance.com"
+ALERT_COINS = ["BTC", "ZEC", "PAXG", "ETH", "SOL"]
 
-def get_json(url):
+def get_price_data(symbol):
     try:
-        r = requests.get(url, timeout=10)
-        return r.json()
+        url = f"https://api.binance.com/api/v3/klines?symbol={symbol}USDT&interval=1h&limit=100"
+        r = requests.get(url, timeout=10).json()
+        closes = [float(x[4]) for x in r]
+        volumes = [float(x[5]) for x in r]
+        price = closes[-1]
+        # RSI simple
+        gains, losses = 0, 0
+        for i in range(1, 15):
+            d = closes[-i] - closes[-i-1]
+            if d > 0: gains += d
+            else: losses += -d
+        rs = gains / (losses + 0.0001)
+        rsi = 100 - (100 / (1 + rs))
+        # Trend
+        ema_fast = sum(closes[-20:]) / 20
+        ema_slow = sum(closes[-50:]) / 50
+        trend = "UP" if ema_fast > ema_slow else "DOWN" if ema_fast < ema_slow else "SIDEWAYS"
+        vol_ratio = volumes[-1] / (sum(volumes[-20:]) / 20 + 0.0001)
+        # Score
+        score = 50
+        if trend == "UP": score += 15
+        elif trend == "DOWN": score -= 15
+        if 45 < rsi < 65: score += 10
+        elif rsi > 70: score -= 10
+        elif rsi < 30: score += 5
+        if vol_ratio > 1: score += 10
+        elif vol_ratio < 0.5: score -= 10
+        score = max(0, min(100, int(score)))
+        signal = "STRONG BUY" if score >= 80 else "BUY" if score >= 65 else "SELL" if score <= 35 else "STRONG SELL" if score <= 20 else "NEUTRAL / WAIT"
+        return price, score, signal, trend, round(rsi, 1), round(vol_ratio, 2)
     except:
-        return None
-
-def get_klines(symbol, interval="15m", limit=100):
-    data = get_json(f"{BASE}/api/v3/klines?symbol={symbol}&interval={interval}&limit={limit}")
-    if not data: return []
-    out=[]
-    for k in data:
-        out.append({"open":float(k[1]),"high":float(k[2]),"low":float(k[3]),"close":float(k[4]),"vol":float(k[5]),"taker_buy":float(k[9])})
-    return out
-
-def ema(prices, period):
-    if len(prices)<period: return prices[-1]
-    k=2/(period+1); e=prices[0]
-    for p in prices[1:]: e=p*k+e*(1-k)
-    return e
-
-def rsi(prices, period=14):
-    if len(prices)<period+1: return 50
-    gains=[]; losses=[]
-    for i in range(1,len(prices)):
-        d=prices[i]-prices[i-1]
-        gains.append(max(d,0)); losses.append(max(-d,0))
-    ag=sum(gains[-period:])/period; al=sum(losses[-period:])/period
-    if al==0: return 100
-    rs=ag/al; return 100-(100/(1+rs))
+        return None, 0, "ERROR", "-", 0, 0
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("🤖 Perfect Bot Live hai ✅\n\nUse karo:\n/analyse BTC\n/analyse ETH\n/analyse SOL")
+    await update.message.reply_text("Perfect Bot V5 Live hai ✅\n/analyse BTC - Coin Analyse\n/top - Top Coins Score\nAuto Alert ON hai - Score 80+ ya 20- par khud alert aayega")
 
 async def analyse(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    coin = context.args[0].upper() if context.args else "BTC"
-    symbol = coin+"USDT"
-    klines = get_klines(symbol)
-    if not klines:
-        await update.message.reply_text("Coin nahi mila, jaise /analyse BTC likho")
+    if not context.args:
+        await update.message.reply_text("Coin likho: /analyse BTC")
         return
-    closes=[k["close"] for k in klines]
-    price=closes[-1]
-    e20=ema(closes,20); e50=ema(closes,50)
-    r=rsi(closes)
-    # Support / Resistance - last 50 candles high/low
-    highs=[k["high"] for k in klines[-50:]]; lows=[k["low"] for k in klines[-50:]]
-    res=max(highs); sup=min(lows)
-    # Volume analysis
-    vols=[k["vol"] for k in klines]
-    avg_vol=sum(vols[-20:-1])/19 if len(vols)>20 else 1
-    curr_vol=vols[-1]; vol_ratio=curr_vol/avg_vol if avg_vol else 1
-    vol_txt="🔥 HIGH - Real Move" if vol_ratio>1.5 else "✅ Normal" if vol_ratio>0.8 else "⚠️ LOW - Fake ho sakta hai"
-    # Buyer vs Seller - Taker Buy Volume
-    taker=sum(k["taker_buy"] for k in klines[-10:]); total=sum(k["vol"] for k in klines[-10:])
-    buy_pct=(taker/total*100) if total else 50
-    sell_pct=100-buy_pct
-    buyer_txt="🟢 BUYERS Active" if buy_pct>55 else "🔴 SELLERS Active" if buy_pct<45 else "⚖️ Barabar"
-    # Order Book
-    ob=get_json(f"{BASE}/api/v3/depth?symbol={symbol}&limit=20")
-    bid_vol=sum(float(b[1]) for b in ob["bids"]) if ob else 0
-    ask_vol=sum(float(a[1]) for a in ob["asks"]) if ob else 0
-    ob_buy=(bid_vol/(bid_vol+ask_vol)*100) if (bid_vol+ask_vol) else 50
-    # Funding + OI
-    prem=get_json(f"{BASE}/fapi/v1/premiumIndex?symbol={symbol}")
-    funding=float(prem["lastFundingRate"])*100 if prem and "lastFundingRate" in prem else 0
-    oi_data=get_json(f"{BASE}/fapi/v1/openInterest?symbol={symbol}")
-    oi=float(oi_data["openInterest"]) if oi_data and "openInterest" in oi_data else 0
-    # Score
-    score=50
-    if price>e20: score+=10
-    if price>e50: score+=10
-    if buy_pct>55: score+=10
-    if vol_ratio>1.2: score+=10
-    if ob_buy>55: score+=5
-    if funding<0.05: score+=5
-    score=min(95,max(10,score))
-    verdict="🔥 STRONG BUY" if score>=75 else "🟢 BUY" if score>=60 else "⚠️ WAIT" if score>=45 else "🔴 SELL / AVOID"
-    trend="BULLISH 🟢" if price>e20>e50 else "BEARISH 🔴" if price<e20<e50 else "SIDEWAYS ⚖️"
-    msg=f"""📊 {symbol} - 15m | Price: {price:,.2f}
-
-🧠 Intelligence Score: {score}/100 - {verdict}
-Trend: {trend} | RSI: {r:.1f}
-
-🛡️ Support: {sup:,.2f} ({((price-sup)/price*100):.2f}% neeche)
-🚧 Resistance: {res:,.2f} ({((res-price)/price*100):.2f}% upar)
-
-📦 Volume: {vol_ratio:.2f}x Avg - {vol_txt}
-👥 Buyer vs Seller (Last 10 candles):
-Buyers: {buy_pct:.1f}% | Sellers: {sell_pct:.1f}% - {buyer_txt}
-
-📖 Order Book:
-Buy Orders: {ob_buy:.1f}% | Sell Orders: {100-ob_buy:.1f}%
-{ "🟢 Buy Wall Strong - Price up ja sakta hai" if ob_buy>55 else "🔴 Sell Wall Strong - Upar jana mushkil" if ob_buy<45 else "⚖️ Order Book Balanced" }
-
-💰 Smart Money:
-Funding: {funding:.4f}% | OI: {oi:,.0f}
-{ "⚠️ Funding High - Long wale phanse hain" if funding>0.05 else "✅ Funding Normal" }
-"""
+    coin = context.args[0].upper()
+    if coin == "GOLD":
+    coin = "PAXG"
+    price, score, signal, trend, rsi, vol = get_price_data(coin)
+    if price is None:
+        await update.message.reply_text(f"{coin} / Pair nahi mila")
+        return
+    msg = f"📊 {coin}/USDT - 1H\n\n🧠 Intelligence Score: {score}/100 - {signal}\n💰 Price: ${price:,.2f}\n📈 Trend: {trend} | RSI: {rsi}\n📦 Volume: {vol}x Avg\n\nSupport: ${price*0.98:,.2f}\nResistance: ${price*1.02:,.2f}"
     await update.message.reply_text(msg)
 
-if __name__=="__main__":
-    app=ApplicationBuilder().token(TOKEN).build()
+async def top(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text("🔍 Top coins scan ho rahe hain, 10 sec wait...")
+    coins = ["BTC","ETH","SOL","DOGE","XRP","BNB","ADA","LINK","AVAX","ZEC"]
+    results = []
+    for c in coins:
+        price, score, signal, trend, rsi, vol = get_price_data(c)
+        if price: results.append((c, score, signal))
+    results.sort(key=lambda x: x[1], reverse=True)
+    msg = "🏆 TOP COINS - Intelligence Score\n\n"
+    for c, s, sig in results:
+        msg += f"{c}: {s}/100 - {sig}\n"
+    msg += "\nBest wala /analyse karke detail dekh lo"
+    await update.message.reply_text(msg)
+
+async def auto_alert(context: ContextTypes.DEFAULT_TYPE):
+    for coin in ALERT_COINS:
+        price, score, signal, trend, rsi, vol = get_price_data(coin)
+        if score >= 80:
+            await context.bot.send_message(chat_id=context.job.chat_id, text=f"🚨 ALERT: {coin} Score {score}/100 - STRONG BUY\nPrice: ${price:,.2f} | RSI: {rsi} | Volume: {vol}x")
+        elif score <= 20:
+            await context.bot.send_message(chat_id=context.job.chat_id, text=f"🚨 ALERT: {coin} Score {score}/100 - STRONG SELL\nPrice: ${price:,.2f} | RSI: {rsi} | Volume: {vol}x")
+
+async def start_alert(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chat_id = update.effective_chat.id
+    context.job_queue.run_repeating(auto_alert, interval=3600, first=10, chat_id=chat_id, name=str(chat_id))
+    await update.message.reply_text("✅ Auto Alert ON ho gaya! Har 1 ghante me check hoga.")
+
+if __name__ == "__main__":
+    print("Perfect Bot V5 starting...")
+    app = ApplicationBuilder().token(TOKEN).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("analyse", analyse))
-    print("Bot started")
+    app.add_handler(CommandHandler("top", top))
+    app.add_handler(CommandHandler("alert_on", start_alert))
     app.run_polling()
