@@ -136,7 +136,7 @@ def backtest_coin(symbol, interval):
             total += 1
             # Check next 10 candles - TP hit ya SL hit pehle?
             result = "NONE"
-            for k in range(i+1, min(i+11, len(closes))):
+            for k in range(i+1, min(i+51, len(closes))):
                 if is_buy:
                     if lows[k] <= sl:
                         result = "LOSS"
@@ -156,7 +156,8 @@ def backtest_coin(symbol, interval):
                 tp_hits += 1
             elif result == "LOSS":
                 losses += 1
-        win_rate = (wins / total * 100) if total > 0 else 0
+        decided = wins + losses
+win_rate = (wins / decided * 100) if decided > 0 else 0
         return total, wins, losses, round(win_rate, 1)
     except:
         return None
